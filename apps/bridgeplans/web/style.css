@@ -37,12 +37,12 @@ header .muted { color: var(--header-muted); font-size: 12px; }
 .small { font-size: 12px; }
 
 form { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px 16px; background: var(--panel);
-  border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin: 18px 0; }
+  border: 1px solid var(--line); border-radius:2px; padding: 16px; margin: 18px 0; }
 label { font-size: 12px; font-weight: 600; color: var(--label); display: flex; flex-direction: column; gap: 5px; }
 label.wide { grid-column: span 2; }
-input, select { font: inherit; padding: 7px 9px; border: 1px solid var(--input-line); border-radius: 5px; background: var(--input-bg); color: var(--ink); width: 100%; }
+input, select { font: inherit; padding: 7px 9px; border: 1px solid var(--input-line); border-radius:2px; background: var(--input-bg); color: var(--ink); width: 100%; }
 .pair { display: flex; gap: 6px; }
-button { font: inherit; font-weight: 600; border: 0; border-radius: 5px; padding: 8px 16px; background: var(--button); color: var(--button-text); cursor: pointer; }
+button { font: inherit; font-weight: 600; border: 0; border-radius:2px; padding: 8px 16px; background: var(--button); color: var(--button-text); cursor: pointer; }
 form button { align-self: end; }
 button.ghost { background: transparent; color: var(--accent); border: 1px solid var(--ghost-line); }
 button.small { padding: 4px 10px; font-size: 12px; }
@@ -52,7 +52,7 @@ button:disabled { opacity: .35; cursor: default; }
 .resultbar h2 { font-size: 16px; margin: 4px 0 10px; }
 a { color: var(--accent); }
 
-.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 12px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius:2px; padding: 14px 16px; margin-bottom: 12px; }
 .cardhead { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin-bottom: 6px; }
 .cardhead h3 { margin: 0; font-size: 18px; font-variant-numeric: tabular-nums; }
 .where { color: var(--muted); }
@@ -64,7 +64,7 @@ a { color: var(--accent); }
 .when .muted { font-size: 12px; }
 .typewrap { display: inline-flex; gap: 8px; align-items: center; }
 .type { font-weight: 650; }
-.src { font-size: 11px; padding: 1px 7px; border-radius: 10px; border: 1px solid; cursor: help; }
+.src { font-size: 11px; padding: 1px 7px; border-radius:2px; border: 1px solid; cursor: help; }
 .src.good { color: var(--good); border-color: var(--good-line); background: var(--good-bg); }
 .src.info { color: var(--info); border-color: var(--info-line); background: var(--info-bg); }
 .src.ai { color: var(--ai); border-color: var(--ai-line); background: var(--ai-bg); }
@@ -74,7 +74,7 @@ a { color: var(--accent); }
 .note.warn { color: var(--warn); }
 .note.quote { color: var(--ai); font-style: italic; }
 .actions { display: flex; gap: 8px; align-items: center; white-space: nowrap; }
-a.pdf { font-weight: 600; text-decoration: none; padding: 4px 10px; border-radius: 5px; background: var(--pdf); }
+a.pdf { font-weight: 600; text-decoration: none; padding: 4px 10px; border-radius:2px; background: var(--pdf); }
 a.pdf:hover { background: var(--pdf-hover); }
 
 .sheets { margin: 8px 0 4px 164px; border-left: 2px solid var(--line); padding-left: 12px; }
@@ -85,7 +85,7 @@ a.pdf:hover { background: var(--pdf-hover); }
 .sheet .file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 nav { display: flex; gap: 16px; justify-content: center; align-items: center; margin: 18px 0; }
-.empty { background: var(--panel); border: 1px dashed var(--input-line); border-radius: 8px; padding: 30px; text-align: center; color: var(--muted); }
+.empty { background: var(--panel); border: 1px dashed var(--input-line); border-radius:2px; padding: 30px; text-align: center; color: var(--muted); }
 .error { color: var(--error); }
 .foot { font-size: 12px; margin: 20px 0 40px; }
 
@@ -101,3 +101,22 @@ a.ext { color: var(--muted); text-decoration: none; font-size: 12px; }
 a.ext:hover { color: var(--accent); }
 .variant { color: var(--label); font-size: 13px; }
 .nolink { font-size: 12px; color: var(--muted); }
+
+/* Open DOT shared design (as open-dot.org and Bridge SE): Blueprint whiteprint sheet in light, Console graphite in dark;
+   IBM Plex text, Chakra Petch heads, square keylines */
+:root{--ink:oklch(27% .08 256);--muted:oklch(47% .055 255);--line:oklch(86% .022 250);--bg:oklch(97.5% .006 240);--panel:oklch(99.3% .003 240);
+  --accent:oklch(42% .14 256);--label:oklch(36% .07 256);--input-bg:oklch(99.3% .003 240);--input-line:oklch(78% .03 250);--ghost-line:oklch(42% .14 256 / .45);
+  --button:oklch(42% .14 256);--button-text:#fff;--header:oklch(97.5% .006 240);--header-muted:oklch(47% .055 255);--pdf:oklch(42% .14 256 / .08);--pdf-hover:oklch(42% .14 256 / .15);
+  font-family:"IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;font-size:15px;
+  background-image:linear-gradient(oklch(35% .105 256 / .045) 1px,transparent 1px),linear-gradient(90deg,oklch(35% .105 256 / .045) 1px,transparent 1px);background-size:24px 24px}
+:root[data-theme="dark"]{--ink:oklch(94% .005 250);--muted:oklch(73% .01 250);--line:oklch(33% .012 250);--bg:oklch(17% .008 250);--panel:oklch(20.5% .009 250);
+  --accent:oklch(82% .15 80);--label:oklch(86% .008 250);--input-bg:oklch(15% .007 250);--input-line:oklch(40% .012 250);--ghost-line:oklch(82% .15 80 / .45);
+  --button:oklch(82% .15 80);--button-text:oklch(18% .04 75);--header:oklch(17% .008 250);--header-muted:oklch(73% .01 250);--pdf:oklch(29% .05 80 / .5);--pdf-hover:oklch(29% .05 80 / .8);
+  background-image:linear-gradient(oklch(95% .005 250 / .028) 1px,transparent 1px),linear-gradient(90deg,oklch(95% .005 250 / .028) 1px,transparent 1px)}
+body{background:transparent}
+header{color:var(--ink);border-bottom:1px solid var(--line)}
+.brand{font-family:"Chakra Petch","IBM Plex Sans",ui-sans-serif,system-ui,sans-serif;font-weight:600;font-size:20px;letter-spacing:-.01em}
+.brand span{opacity:1;color:var(--muted);font-family:"IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;font-size:15px;font-weight:500}
+.theme-toggle{color:var(--ink);border:1px solid var(--line)}.theme-toggle:hover{background:transparent;border-color:var(--accent);color:var(--accent)}
+h1,h2,h3,.cardhead h3{font-family:"Chakra Petch","IBM Plex Sans",ui-sans-serif,system-ui,sans-serif;font-weight:600}
+code,kbd,.mono{font-family:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace}

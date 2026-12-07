@@ -25,7 +25,7 @@ document.documentElement.setAttribute('data-theme',t)})();</script>
 <body>
 <header>
   <div class="wrap bar">
-    <div class="brand"><a href="https://open-dot.org/" title="Open DOT home">OpenDOT</a> <span>Example Bridge Plans</span></div>
+    <h1 class="brand"><a href="https://open-dot.org/" title="Open DOT home">OpenDOT</a> <span>Example Bridge Plans</span></h1>
     <div class="bar-right">
       <div id="meta" class="muted"></div>
       <button type="button" id="theme" class="theme-toggle" aria-pressed="false">Dark mode</button>
@@ -114,13 +114,16 @@ document.documentElement.setAttribute('data-theme',t)})();</script>
     <h2 id="count"></h2>
     <a id="export" href="export.csv">Export CSV</a>
   </div>
+  <div id="status" class="visually-hidden" role="status" aria-live="polite"></div>
+  <div id="alert" class="visually-hidden" role="alert"></div>
   <div id="results"></div>
   <nav id="pager" hidden>
     <button type="button" id="prev" class="ghost">← Previous</button>
     <span id="pos"></span>
     <button type="button" id="next" class="ghost">Next →</button>
   </nav>
-  <p class="foot muted">Types come from IDOT's 2025 inventory and the wording on the plan sheets; anything read by the
+  <p class="foot muted"><a href="https://github.com/tjanicke/open-dot/tree/main/apps/bridgeplans">Source and license</a>
+    (AGPL-3.0). Types come from IDOT's 2025 inventory and the wording on the plan sheets; anything read by the
     local model is labeled. Sheet titles are recognized automatically: open the drawing before relying on it.</p>
 </main>
 <script src="app.js"></script>

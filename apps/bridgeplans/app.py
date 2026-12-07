@@ -2,7 +2,7 @@
 
     python3 app.py            # then open http://127.0.0.1:8766
 """
-import argparse, csv, hmac, io, json, re, sqlite3, ssl, urllib.parse
+import argparse, csv, hmac, io, json, math, re, sqlite3, ssl, sys, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -15,10 +15,22 @@ IDOT_BASE = 'https://apps.dot.illinois.gov/eplan/desenv/'
 LINKS = {'public': False}
 
 
+def official(url):
+    """An IDOT eplan address over HTTPS, nothing else: a link shown under an IDOT label must lead to IDOT
+    (the same check as Open PDF Search)."""
+    try:
+        p = urllib.parse.urlsplit(url or '')
+        return bool(p.scheme == 'https' and p.hostname in ('apps.dot.illinois.gov', 'apps1.dot.illinois.gov')
+                    and p.port is None and not p.username and not p.password and not p.query and not p.fragment
+                    and p.path.startswith('/eplan/desenv/') and not any(ord(c) < 32 for c in url))
+    except ValueError:
+        return False
+
+
 def pdf_url(chunk, idot_url, page):
     frag = f'#page={urllib.parse.quote(str(page or 1))}'
     if LINKS['public']:
-        return idot_url + frag if idot_url else None
+        return idot_url + frag if idot_url and official(idot_url) else None
     return f'pdf?chunk={urllib.parse.quote(str(chunk))}' + frag
 KIND_SETS = {'design': ('design', 'widening'), 'rehab': ('rehab',), 'maintenance': ('maintenance',), 'any': None,
              'partial': ('partial',), 'reference': ('reference',)}
@@ -60,9 +72,40 @@ def byte_range(header, size):
     return start, end, True
 
 
+def number(v, what, lo, hi):
+    """A finite number within [lo, hi], or a clear error."""
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        raise ValueError(f'{what} is not a number')
+    if not math.isfinite(x) or not lo <= x <= hi:
+        raise ValueError(f'{what} must be between {lo:g} and {hi:g}')
+    return x
+
+
+def whole(v, what, lo, hi):
+    x = number(v, what, lo, hi)
+    if x != int(x):
+        raise ValueError(f'{what} must be a whole number')
+    return int(x)
+
+
 def where_clause(f):
+    """Filters to SQL. Every option must be one the page offers: an unknown one is an error, not a wider search."""
     w, a = [], []
-    kinds = KIND_SETS.get(f.get('kind', 'design'), KIND_SETS['design'])
+    if f.get('kind', 'design') not in KIND_SETS:
+        raise ValueError('Unknown kind')
+    if f.get('source') and f['source'] != 'settled' and f['source'] not in SOURCES:
+        raise ValueError('Unknown source')
+    if f.get('construction') and f['construction'] not in ('precast', 'cast-in-place'):
+        raise ValueError('Unknown construction')
+    if f.get('linked') and f['linked'] not in ('sn', 'none'):
+        raise ValueError('Unknown link filter')
+    if f.get('sort') and f['sort'] not in ORDER:
+        raise ValueError('Unknown sort')
+    if len(f.get('q', '')) > 200 or len(f.get('county', '')) > 40:
+        raise ValueError('Search text is too long')
+    kinds = KIND_SETS[f.get('kind', 'design')]
     if kinds:
         w.append(f"g.kind IN ({','.join('?' * len(kinds))})")
         a += kinds
@@ -101,13 +144,17 @@ def where_clause(f):
             w.append('substr(g.sn,1,3)=?')
             a.append(c.zfill(3))
         else:
-            w.append('s.county LIKE ?')
-            a.append(c.upper() + '%')
+            w.append("s.county LIKE ? ESCAPE '\\'")
+            a.append(re.sub(r'([%_\\])', r'\\\1', c.upper()) + '%')
+    lim = {'min_span': (0, 5000), 'max_span': (0, 5000), 'min_year': (1800, 2200), 'max_year': (1800, 2200)}
     for key, col, op in (('min_span', 's.max_span', '>='), ('max_span', 's.max_span', '<='),
                          ('min_year', 'g.letting_year', '>='), ('max_year', 'g.letting_year', '<=')):
         if f.get(key):
             w.append(f'{col} {op} ?')
-            a.append(float(f[key]))
+            a.append(number(f[key], key.replace('_', ' '), *lim[key]))
+    for lo, hi in (('min_span', 'max_span'), ('min_year', 'max_year')):
+        if f.get(lo) and f.get(hi) and float(f[lo]) > float(f[hi]):
+            raise ValueError(f'{lo.replace("_", " ")} is more than {hi.replace("_", " ")}')
     return ('WHERE ' + ' AND '.join(w)) if w else '', a
 
 
@@ -128,6 +175,8 @@ def group_dict(r):
     d['pay_evidence'] = json.loads(d['pay_evidence'] or '[]')
     d['variants'] = json.loads(d['variants'] or '[]')
     d['best_url'] = pdf_url(d['best_chunk'], d.pop('best_idot_url', None), d['best_page']) if d['best_chunk'] else None
+    if LINKS['public'] and d.get('eplan_link') and not official(d['eplan_link']):
+        d['eplan_link'] = None                      # a contract folder link must lead to IDOT eplan
     d['file'] = (d['best_path'] or '').split('/')[-1]
     if LINKS['public']:
         d['_path'] = d.pop('best_path', None)       # used by the CSV export, not sent to the page
@@ -159,6 +208,19 @@ def search(db, f, limit=25, offset=0):
     return {'total': total, 'offset': offset, 'limit': limit, 'items': items}
 
 
+EXPORT_MAX = 5000           # structures in one CSV download; a broader search is asked to narrow
+EXPORT_SLOTS = threading.BoundedSemaphore(2)   # downloads built at the same time
+_CSV_FORMULA = re.compile(r'^[\s\x00-\x1f]*[=+\-@]')
+_CSV_NUMBER = re.compile(r'^\s*[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?\s*$', re.I)
+
+
+def csv_cell(v):
+    """Text a spreadsheet would run as a formula gets a leading apostrophe; numbers stay numbers."""
+    if isinstance(v, str) and _CSV_FORMULA.match(v) and not _CSV_NUMBER.match(v):
+        return "'" + v
+    return v
+
+
 def handler(db_path, pdf_root, public=False, proxy_token=None):
     LINKS['public'] = public
     class H(BaseHTTPRequestHandler):
@@ -183,6 +245,9 @@ def handler(db_path, pdf_root, public=False, proxy_token=None):
                 self.wfile.write(data)
 
         def do_HEAD(self):
+            # a HEAD of the export would build the whole file and throw it away: refuse it before any work
+            if urllib.parse.urlsplit(self.path).path == '/export.csv':
+                return self.send(b'', 405, 'text/plain; charset=utf-8', {'Allow': 'GET'})
             self.do_GET()
 
         def do_GET(self):
@@ -195,11 +260,44 @@ def handler(db_path, pdf_root, public=False, proxy_token=None):
             except BrokenPipeError:
                 pass
             except (FileNotFoundError, LookupError) as e:
-                self.send({'error': str(e)}, 404)
-            except ValueError as e:
-                self.send({'error': str(e)}, 400)
-            except sqlite3.OperationalError as e:
-                self.send({'error': f'Database unavailable ({e}). Has build_index.py run?'}, 503)
+                # details (paths, keys) stay in the local log on the public site
+                print(f'404 {self.path[:200]}: {e!r}', file=sys.stderr, flush=True)
+                self.send({'error': 'Not found' if public else str(e)}, 404)
+            except (ValueError, OverflowError) as e:
+                self.send({'error': str(e) if isinstance(e, ValueError) and len(str(e)) < 120 else 'Bad request'}, 400)
+            except sqlite3.Error as e:
+                print(f'503 {self.path[:200]}: {e!r}', file=sys.stderr, flush=True)
+                self.send({'error': 'The plan database is unavailable. Try again shortly.' if public
+                           else f'Database unavailable ({e}). Has build_index.py run?'}, 503)
+
+        def export(self, db, f):
+            """All results of a search as CSV, for searches of up to EXPORT_MAX structures."""
+            first = search(db, f, 1, 0)
+            if first['total'] > EXPORT_MAX:
+                raise ValueError(f"This search finds {first['total']:,} structures; downloads are limited to "
+                                 f"{EXPORT_MAX:,}. Narrow it by type, county, span or year.")
+            out = io.StringIO()
+            w = csv.writer(out)
+            w.writerow(['SN', 'Type', 'Type source', 'Drawings', 'Contract', 'Letting', 'Structural sheets',
+                        'Best sheet PDF', 'PDF page', 'County', 'Carried', 'Crossed', 'Built', 'Max span',
+                        'Length', 'Inventory type'])
+            off = 0
+            while True:
+                res = search(db, f, 100, off)
+                for it in res['items']:
+                    s = it['structure'] or {}
+                    for g in it['groups']:
+                        w.writerow([csv_cell(v) for v in [(f"{g['sn'][:3]}-{g['sn'][3:]}" if g['sn'] else ''),
+                                    sheets.LABELS.get(g['type'], g['type'] or ''), g['type_source'], g['kind'],
+                                    g['contract'], g['letting'], g['n_structural'],
+                                    (g['best_url'] or '').split('#')[0] if public else g['best_path'],
+                                    g['best_page'], s.get('county'), s.get('carried'), s.get('crossed'),
+                                    s.get('built'), s.get('max_span'), s.get('length'), s.get('inv_type')]])
+                off += 100
+                if off >= res['total']:
+                    break
+            return self.send(out.getvalue().encode('utf-8-sig'), ctype='text/csv; charset=utf-8',
+                             extra={'Content-Disposition': 'attachment; filename="opendot-plans.csv"'})
 
         def route(self):
             u = urllib.parse.urlsplit(self.path)
@@ -214,8 +312,8 @@ def handler(db_path, pdf_root, public=False, proxy_token=None):
             db = connect(db_path)
             try:
                 if u.path == '/api/search':
-                    limit, offset = int(f.pop('limit', 25)), int(f.pop('offset', 0))
-                    return self.send(search(db, f, min(max(limit, 1), 100), max(offset, 0)))
+                    limit, offset = whole(f.pop('limit', 25), 'limit', 1, 100), whole(f.pop('offset', 0), 'offset', 0, 1_000_000)
+                    return self.send(search(db, f, limit, offset))
                 if u.path == '/api/stats':
                     where, args = where_clause({k: v for k, v in f.items() if k != 'type'})
                     counts = dict(db.execute(f'''SELECT g.type, count(DISTINCT CASE WHEN g.sn='' THEN 'd'||g.id ELSE g.sn END)
@@ -225,14 +323,14 @@ def handler(db_path, pdf_root, public=False, proxy_token=None):
                                                 for t in sheets.TYPES], 'built': meta.get('built'),
                                       'reviews': db.execute('SELECT count(*) FROM reviews WHERE calibration=0').fetchone()[0]})
                 if u.path == '/api/group':
-                    gid = int(f['id'])
+                    gid = whole(f['id'], 'id', 0, 2 ** 62)
                     rows = db.execute('''SELECT chunk_id, path, page, basis, sheet_kind, title, idot_url FROM pages WHERE group_id=?
                         ORDER BY (upper(path) LIKE '%ADDENDUM%' OR upper(path) LIKE '%REVIS%'), CASE sheet_kind WHEN 'general_plan' THEN 0 WHEN 'general_data' THEN 1 WHEN 'superstructure' THEN 2
                         WHEN 'culvert' THEN 3 WHEN 'substructure' THEN 4 WHEN 'borings' THEN 5 ELSE 6 END,
                         path, CAST(page AS INTEGER)''', (gid,)).fetchall()
                     pages = []
                     for r in rows:
-                        d = dict(r) | {'kind_label': sheets.SHEET_LABELS.get(r['sheet_kind']),
+                        d = dict(r) | {'kind_label': sheets.SHEET_LABELS.get(r['sheet_kind']),  # url: IDOT links only (pdf_url)
                                        'url': pdf_url(r['chunk_id'], r['idot_url'], r['page']),
                                        'file': (r['path'] or '').split('/')[-1]}
                         d.pop('idot_url', None)
@@ -241,28 +339,13 @@ def handler(db_path, pdf_root, public=False, proxy_token=None):
                         pages.append(d)
                     return self.send({'pages': pages})
                 if u.path == '/export.csv':
-                    out = io.StringIO()
-                    w = csv.writer(out)
-                    w.writerow(['SN', 'Type', 'Type source', 'Drawings', 'Contract', 'Letting', 'Structural sheets',
-                                'Best sheet PDF', 'PDF page', 'County', 'Carried', 'Crossed', 'Built', 'Max span',
-                                'Length', 'Inventory type'])
-                    off = 0
-                    while True:
-                        res = search(db, f, 100, off)
-                        for it in res['items']:
-                            s = it['structure'] or {}
-                            for g in it['groups']:
-                                w.writerow([(f"{g['sn'][:3]}-{g['sn'][3:]}" if g['sn'] else ''),
-                                            sheets.LABELS.get(g['type'], g['type'] or ''), g['type_source'], g['kind'],
-                                            g['contract'], g['letting'], g['n_structural'],
-                                            (g['best_url'] or '').split('#')[0] if public else g['best_path'],
-                                            g['best_page'], s.get('county'), s.get('carried'), s.get('crossed'),
-                                            s.get('built'), s.get('max_span'), s.get('length'), s.get('inv_type')])
-                        off += 100
-                        if off >= res['total']:
-                            break
-                    return self.send(out.getvalue().encode('utf-8-sig'), ctype='text/csv; charset=utf-8',
-                                     extra={'Content-Disposition': 'attachment; filename="opendot-plans.csv"'})
+                    if not EXPORT_SLOTS.acquire(blocking=False):
+                        return self.send({'error': 'Other downloads are being built. Try again in a minute.'}, 429,
+                                         extra={'Retry-After': '30'})
+                    try:
+                        return self.export(db, f)
+                    finally:
+                        EXPORT_SLOTS.release()
                 if u.path == '/pdf' and not public:
                     r = db.execute('SELECT path FROM pages WHERE chunk_id=? LIMIT 1', (f['chunk'],)).fetchone()
                     if not r:

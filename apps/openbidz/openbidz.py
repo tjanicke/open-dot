@@ -153,6 +153,30 @@ import ipyvuetify as _od_vuetify
 import traitlets as _od_traits
 
 
+# ---- spreadsheet-safe CSV ----
+_CSV_FORMULA = re.compile(r"^[\s\x00-\x1f]*[=+\-@]")
+_CSV_NUMBER = re.compile(r"^\s*[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?\s*$", re.I)
+
+
+def _csv_cell(value):
+    if isinstance(value, str) and _CSV_FORMULA.match(value) and not _CSV_NUMBER.match(value):
+        return "'" + value
+    return value
+
+
+def spreadsheet_csv(frame, index=False):
+    """CSV for spreadsheets: text that starts with = + - or @ (after any spaces or control characters) gets a leading
+    apostrophe so a spreadsheet shows it as text instead of running it as a formula. Numbers, including negative ones,
+    stay numbers. Built only when the download is requested."""
+    out = frame.copy()
+    for col in out.columns:
+        if pd.api.types.is_object_dtype(out[col]) or pd.api.types.is_string_dtype(out[col]):
+            out[col] = out[col].map(_csv_cell)
+    if index and (pd.api.types.is_object_dtype(out.index) or pd.api.types.is_string_dtype(out.index)):
+        out.index = out.index.map(_csv_cell)
+    return out.to_csv(index=index)
+
+
 
 class _OpenDOTPagination(_od_vuetify.VuetifyTemplate):
     """Keep draft input in the browser; commit navigation only on Go/Enter."""
@@ -300,9 +324,10 @@ def filter_bid_data(frame, search_pay_item, search_contract, selected_county, se
             pd_end = pd.Timestamp(end_date)
             filtered_df = filtered_df[datetime_col <= pd_end]
 
+    # Text filters are literal (never regular expressions) and bounded in length: "[" or "." mean themselves.
     if search_pay_item.strip():
-        query_text = search_pay_item.strip()
-        match_index = filtered_df.index.str.contains(query_text, case=False, na=False)
+        query_text = search_pay_item.strip()[:100]
+        match_index = filtered_df.index.str.contains(query_text, case=False, na=False, regex=False)
         match_desc = pd.Series(True, index=filtered_df.index)
         for word in query_text.split():
             match_desc &= filtered_df["Pay Item Description"].str.contains(
@@ -310,7 +335,8 @@ def filter_bid_data(frame, search_pay_item, search_contract, selected_county, se
         filtered_df = filtered_df[match_index | match_desc]
 
     if search_contract:
-        filtered_df = filtered_df[filtered_df["Contract"].str.contains(search_contract, case=False, na=False)]
+        filtered_df = filtered_df[filtered_df["Contract"].str.contains(
+            search_contract.strip()[:50], case=False, na=False, regex=False)]
 
     # ---- CORE DATA SORTING ENGINE ----
     is_ascending = chosen_sort_order == "Ascending"
@@ -318,10 +344,18 @@ def filter_bid_data(frame, search_pay_item, search_contract, selected_county, se
     if chosen_sort_col == "Pay Item #":
         filtered_df = filtered_df.sort_index(ascending=is_ascending)
     elif chosen_sort_col == "Quantity":
-        filtered_df = filtered_df.iloc[
-            pd.to_numeric(filtered_df["Quantity"], errors="coerce").argsort(kind='mergesort')]
-        if not is_ascending:
-            filtered_df = filtered_df.iloc[::-1]
+        # A stable numeric sort with missing quantities last, in both directions (argsort gives -1 for missing values,
+        # which would repeat the last row and drop another).
+        filtered_df = (
+            filtered_df.assign(
+                __qty_sort=pd.to_numeric(filtered_df["Quantity"], errors="coerce")
+            )
+            .sort_values(
+                "__qty_sort", ascending=is_ascending,
+                na_position="last", kind="mergesort"
+            )
+            .drop(columns=["__qty_sort"])
+        )
     elif chosen_sort_col == "Bid Unit Price":
         # UI label differs from the Parquet column; always sort numerically.
         filtered_df = (
@@ -542,7 +576,7 @@ def Page():
     with solara.Column(classes=["openbidz-app"], gap="12px"):
         with solara.Row(justify="space-between", classes=["opendot-page-heading"], style="align-items: center; flex-wrap: wrap; gap: 16px;"):
             with solara.Column(gap="2px", style="flex: 1 1 auto; min-width: 0;"):
-                solara.HTML(tag="div", classes=["opendot-brand"], unsafe_innerHTML='<a href="https://open-dot.org/" style="color:rgb(var(--v-theme-secondary));font-size:.85rem;font-weight:600;letter-spacing:.02em;text-decoration:none">OpenDOT</a>')
+                solara.HTML(tag="div", classes=["opendot-brand"], unsafe_innerHTML='<a href="https://open-dot.org/" style="color:rgb(var(--v-theme-secondary));font-size:.85rem;font-weight:600;letter-spacing:.02em;text-decoration:none">OpenDOT</a><span aria-hidden="true" style="opacity:.6"> · </span><a href="https://github.com/tjanicke/open-dot/tree/main/apps/openbidz" style="color:rgb(var(--v-theme-secondary));font-size:.85rem;text-decoration:none">Source and license (AGPL-3.0)</a>')
                 solara.Markdown('# Open Bids\n\nSearch historical IDOT bid items and contract records')
             _OpenDOTThemeSwitch.element(dark=selected_theme, on_dark=set_dark_mode)
 
@@ -599,7 +633,7 @@ def Page():
                 page_index = max(0, min(current_page.value, page_count - 1))
                 with solara.Row(style="align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 12px;"):
                     solara.FileDownload(
-                        data=lambda: display_df.to_csv(index=True),
+                        data=lambda: spreadsheet_csv(display_df, index=True),
                         filename="filtered_bid_results.csv",
                         label="📥 Download as CSV",
                         mime_type="text/csv"

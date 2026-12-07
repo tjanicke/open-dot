@@ -47,10 +47,14 @@ async function api(url) {
   return d;
 }
 
+// Each search keeps its own copy of the filters and offset; a reply that arrives after a newer search was started is
+// ignored, so the cards, the count, the pager and the CSV link always describe the same search.
+let seq = 0, statSeq = 0;
 async function loadStats() {
-  const p = new URLSearchParams(params); p.delete('type');
+  const p = new URLSearchParams(params), mine = ++statSeq, typeNow = params.get('type') || ''; p.delete('type');
   const d = await api('api/stats?' + p);
-  const sel = $('type'), cur = params.get('type') || '';
+  if (mine !== statSeq) return;
+  const sel = $('type'), cur = typeNow;
   sel.replaceChildren(el('option', 'All types', null, {value: ''}));
   for (const t of d.types) {
     labels[t.id] = t.label;
@@ -160,20 +164,27 @@ function card(item) {
 }
 
 async function load() {
-  const p = new URLSearchParams(params); p.set('offset', offset); p.set('limit', LIMIT);
+  const mine = ++seq, snap = new URLSearchParams(params), off = offset, p = new URLSearchParams(snap);
+  p.set('offset', off); p.set('limit', LIMIT);
   $('results').replaceChildren(el('div', 'Searching…', 'empty'));
+  $('status').textContent = 'Searching…';
+  const ex = $('export'); ex.removeAttribute('href'); ex.setAttribute('aria-disabled', 'true'); // until this search succeeds
   try {
     const d = await api('api/search?' + p);
+    if (mine !== seq) return;                                  // a newer search has started
     $('count').textContent = `${d.total.toLocaleString()} ${d.total === 1 ? 'structure' : 'structures'}`;
+    $('status').textContent = d.total ? `${d.total.toLocaleString()} ${d.total === 1 ? 'structure' : 'structures'} found` : 'Nothing matches';
     $('results').replaceChildren(...d.items.map(card));
     if (!d.items.length) $('results').append(el('div', 'Nothing matches. Try “Anything” under Drawings, or clear a filter.', 'empty'));
     $('pager').hidden = d.total <= LIMIT;
-    $('prev').disabled = offset === 0;
-    $('next').disabled = offset + LIMIT >= d.total;
-    $('pos').textContent = `${offset + 1}–${Math.min(offset + LIMIT, d.total)} of ${d.total.toLocaleString()}`;
-    $('export').href = 'export.csv?' + params;
+    $('prev').disabled = off === 0;
+    $('next').disabled = off + LIMIT >= d.total;
+    $('pos').textContent = `${off + 1}–${Math.min(off + LIMIT, d.total)} of ${d.total.toLocaleString()}`;
+    ex.href = 'export.csv?' + snap; ex.removeAttribute('aria-disabled');
   } catch (e) {
+    if (mine !== seq) return;
     $('results').replaceChildren(el('div', e.message, 'empty error'));
+    $('status').textContent = ''; $('alert').textContent = e.message;
   }
 }
 

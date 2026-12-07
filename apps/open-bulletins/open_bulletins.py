@@ -153,7 +153,7 @@ async function search(page=1,scroll=false){
  }catch(err){if(id===requestId){status.textContent='Search error';root.textContent=err.message;}}
 }
 document.querySelector('#form').onsubmit=e=>{e.preventDefault();activeQuery=document.querySelector('#q').value.trim();activeAgency=document.querySelector('#agency').value;activeFilters=Object.fromEntries(['year_from','year_to','number_from','number_to','sort'].map(id=>[id,document.getElementById(id).value.trim()]));if(activeQuery)search();};
-</script></body></html>'''
+</script><p class="muted" style="font-size:.85em;text-align:center;margin:24px 0"><a href="https://github.com/tjanicke/open-dot/tree/main/apps/open-bulletins">Source and license</a> (AGPL-3.0)</p></body></html>'''
 
 
 # Open Bulletins theme v1: presentation only.

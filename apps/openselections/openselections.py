@@ -8,6 +8,7 @@ Dependencies: solara, pandas, pyarrow (same as OpenBidz).
 from pathlib import Path
 from html import escape
 
+import re
 import pandas as pd
 import solara
 import solara.lab
@@ -483,6 +484,30 @@ import ipyvuetify as _od_vuetify
 import traitlets as _od_traits
 
 
+# ---- spreadsheet-safe CSV ----
+_CSV_FORMULA = re.compile(r"^[\s\x00-\x1f]*[=+\-@]")
+_CSV_NUMBER = re.compile(r"^\s*[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?\s*$", re.I)
+
+
+def _csv_cell(value):
+    if isinstance(value, str) and _CSV_FORMULA.match(value) and not _CSV_NUMBER.match(value):
+        return "'" + value
+    return value
+
+
+def spreadsheet_csv(frame, index=False):
+    """CSV for spreadsheets: text that starts with = + - or @ (after any spaces or control characters) gets a leading
+    apostrophe so a spreadsheet shows it as text instead of running it as a formula. Numbers, including negative ones,
+    stay numbers. Built only when the download is requested."""
+    out = frame.copy()
+    for col in out.columns:
+        if pd.api.types.is_object_dtype(out[col]) or pd.api.types.is_string_dtype(out[col]):
+            out[col] = out[col].map(_csv_cell)
+    if index and (pd.api.types.is_object_dtype(out.index) or pd.api.types.is_string_dtype(out.index)):
+        out.index = out.index.map(_csv_cell)
+    return out.to_csv(index=index)
+
+
 
 class _OpenDOTPagination(_od_vuetify.VuetifyTemplate):
     """Keep draft input in the browser; commit navigation only on Go/Enter."""
@@ -634,7 +659,7 @@ def Page():
     with solara.Column(classes=["openselections-app"], gap="12px"):
         with solara.Row(justify="space-between", classes=["opendot-page-heading"], style="align-items: center; flex-wrap: wrap; gap: 16px;"):
             with solara.Column(gap="2px", style="flex: 1 1 auto; min-width: 0;"):
-                solara.HTML(tag="div", classes=["opendot-brand"], unsafe_innerHTML='<a href="https://open-dot.org/" style="color:rgb(var(--v-theme-secondary));font-size:.85rem;font-weight:600;letter-spacing:.02em;text-decoration:none">OpenDOT</a>')
+                solara.HTML(tag="div", classes=["opendot-brand"], unsafe_innerHTML='<a href="https://open-dot.org/" style="color:rgb(var(--v-theme-secondary));font-size:.85rem;font-weight:600;letter-spacing:.02em;text-decoration:none">OpenDOT</a><span aria-hidden="true" style="opacity:.6"> · </span><a href="https://github.com/tjanicke/open-dot/tree/main/apps/openselections" style="color:rgb(var(--v-theme-secondary));font-size:.85rem;text-decoration:none">Source and license (AGPL-3.0)</a>')
                 solara.Markdown('# Open Selections\n\nSearch historical IDOT engineering consultant selections')
             _OpenDOTThemeSwitch.element(dark=selected_theme, on_dark=set_dark_mode)
 
@@ -687,7 +712,7 @@ def Page():
                 page_index = max(0, min(current_page.value, page_count - 1))
                 with solara.Row(style="align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 12px;"):
                     solara.FileDownload(
-                        data=display_df.to_csv(index=False),
+                        data=lambda: spreadsheet_csv(display_df),
                         filename="filtered_selection_results.csv",
                         label="📥 Download as CSV", mime_type="text/csv",
                     )

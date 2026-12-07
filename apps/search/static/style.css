@@ -124,3 +124,7 @@ h1,h2,.filename{font-family:"Chakra Petch","IBM Plex Sans",ui-sans-serif,system-
 .brand{font-family:"Chakra Petch","IBM Plex Sans",ui-sans-serif,system-ui,sans-serif;font-size:1rem;letter-spacing:0;color:var(--text)}
 .path,code{font-family:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace}
 #reader-text{font-family:"IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+/* audit 06-04: field borders at 3:1 or more against the page in both themes */
+:root{--field-line:oklch(58% .03 250)}
+:root[data-theme="dark"]{--field-line:oklch(60% .02 250)}
+.query,.filters input,.filters select{border-color:var(--field-line)}

@@ -1,7 +1,7 @@
 # Open DOT
 
-Free tools for searching public Illinois transportation contract information: IDOT and Illinois
-Tollway lettings, bids, consultant selections and bulletins. Live at
+Free tools for searching public transportation contract information: IDOT and Illinois Tollway
+lettings, bids, consultant selections and bulletins, and Ohio DOT consultant selections. Live at
 **[open-dot.org](https://open-dot.org/)**.
 
 This repository holds the source code of the public-facing apps. Bridge structural engineering
@@ -22,7 +22,9 @@ tools are in a separate repository, [tjanicke/bridge-se](https://github.com/tjan
 ## Where the data comes from
 
 Every dataset behind these apps is built from publicly accessible government websites and
-records: IDOT and Illinois Tollway letting results, bulletins and selection announcements.
+records: IDOT and Illinois Tollway letting results, bulletins and selection announcements, and Ohio
+DOT selection records. Some values are derived from those records: OCR text of scanned documents,
+search indexes, and Example Bridge Plans' automatic structure and sheet classifications.
 Open DOT does not use proprietary or commercially aggregated data, and it does not publish
 consultant-prepared proposals or other consultant-originated work.
 
@@ -34,13 +36,13 @@ consultant-prepared proposals or other consultant-originated work.
   place the matching file next to the Dockerfile before building.
 - **The data collection pipelines and server configuration**, which are kept private. For Example
   Bridge Plans that includes the index builder; only the web app (`app.py`, `sheets.py`, `web/`) is here.
-- **Credentials.** Apps that need them (Open Bulletins and Open DOT Search, which query
-  Elasticsearch) read them from environment variables such as `ES_USERNAME`, `ES_PASSWORD` and
-  `ES_API_KEY`. None are stored here.
+- **Credentials.** Open DOT Search queries Elasticsearch and reads its credentials from
+  environment variables such as `ES_USERNAME`, `ES_PASSWORD` and `ES_API_KEY` (the Open Bulletins
+  command-line tool in `search_core.py` can use the same ones). None are stored here.
 
 ## Run an app locally
 
-The Solara apps (OpenBidz, OpenSelections, OpenTollz, OpenTollSelections):
+The Solara apps (OpenBidz, OpenSelections, OpenTollz, OpenTollSelections, ODOT Selections):
 
 ```
 cd apps/openbidz
@@ -49,8 +51,19 @@ pip install -r requirements.txt
 solara run openbidz.py
 ```
 
-Open Bulletins runs with gunicorn (`web:app`) and needs an Elasticsearch index. Open DOT Search
-runs `server.py` behind a reverse proxy and also needs Elasticsearch.
+Open Bulletins runs with gunicorn (`web:app`) and needs no Elasticsearch: it reads a read-only
+SQLite database and the bulletin PDFs from the folder in `BULLETINS_DATA` (default `/data`):
+`bulletins.sqlite3`, `pdfs/<doc_id>.pdf` for every file in the database (the app will not start if
+one is missing) and, optionally, `verified-official-urls.json`.
+
+```
+cd apps/open-bulletins
+pip install -r requirements.txt
+BULLETINS_DATA=/path/to/data gunicorn web:app
+```
+
+Open DOT Search runs `server.py` behind a reverse proxy and needs Elasticsearch. Example Bridge
+Plans runs `python3 app.py --db <finder database>` (local mode serves PDFs from `--pdf-root`).
 
 ## Keeping secrets out
 

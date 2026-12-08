@@ -72,46 +72,54 @@ def byte_range(header, size):
     return start, end, True
 
 
+class BadRequest(ValueError):
+    """A request the page can correct: its message is meant for the visitor. Any other error gets a generic reply."""
+
+
 def number(v, what, lo, hi):
     """A finite number within [lo, hi], or a clear error."""
     try:
         x = float(v)
     except (TypeError, ValueError):
-        raise ValueError(f'{what} is not a number')
+        raise BadRequest(f'{what} is not a number')
     if not math.isfinite(x) or not lo <= x <= hi:
-        raise ValueError(f'{what} must be between {lo:g} and {hi:g}')
+        raise BadRequest(f'{what} must be between {lo:g} and {hi:g}')
     return x
 
 
 def whole(v, what, lo, hi):
-    x = number(v, what, lo, hi)
-    if x != int(x):
-        raise ValueError(f'{what} must be a whole number')
-    return int(x)
+    """A whole number read as an integer (never through float, so an id above 2**53 stays exact)."""
+    t = str(v).strip()
+    if not re.fullmatch(r'[-+]?\d{1,30}', t):
+        raise BadRequest(f'{what} must be a whole number')
+    x = int(t)
+    if not lo <= x <= hi:
+        raise BadRequest(f'{what} must be between {lo:,} and {hi:,}')
+    return x
 
 
 def where_clause(f):
     """Filters to SQL. Every option must be one the page offers: an unknown one is an error, not a wider search."""
     w, a = [], []
     if f.get('kind', 'design') not in KIND_SETS:
-        raise ValueError('Unknown kind')
+        raise BadRequest('Unknown kind')
     if f.get('source') and f['source'] != 'settled' and f['source'] not in SOURCES:
-        raise ValueError('Unknown source')
+        raise BadRequest('Unknown source')
     if f.get('construction') and f['construction'] not in ('precast', 'cast-in-place'):
-        raise ValueError('Unknown construction')
+        raise BadRequest('Unknown construction')
     if f.get('linked') and f['linked'] not in ('sn', 'none'):
-        raise ValueError('Unknown link filter')
+        raise BadRequest('Unknown link filter')
     if f.get('sort') and f['sort'] not in ORDER:
-        raise ValueError('Unknown sort')
+        raise BadRequest('Unknown sort')
     if len(f.get('q', '')) > 200 or len(f.get('county', '')) > 40:
-        raise ValueError('Search text is too long')
+        raise BadRequest('Search text is too long')
     kinds = KIND_SETS[f.get('kind', 'design')]
     if kinds:
         w.append(f"g.kind IN ({','.join('?' * len(kinds))})")
         a += kinds
     if f.get('type'):
         if f['type'] not in sheets.TYPES:
-            raise ValueError('Unknown type')
+            raise BadRequest('Unknown type')
         w.append('g.type=?')
         a.append(f['type'])
     if f.get('source') == 'settled':
@@ -124,7 +132,7 @@ def where_clause(f):
         a.append(f'%"{f["construction"]}%')
     if f.get('feature'):
         if not re.fullmatch(r'[a-z_]+', f['feature']):
-            raise ValueError('Bad feature')
+            raise BadRequest('Bad feature')
         w.append("EXISTS (SELECT 1 FROM contract_pay c2 WHERE c2.contract=g.contract AND c2.letting=substr(g.letting,1,10) "
                  "AND c2.features LIKE ?)")
         a.append(f'%"{f["feature"]}"%')
@@ -154,7 +162,7 @@ def where_clause(f):
             a.append(number(f[key], key.replace('_', ' '), *lim[key]))
     for lo, hi in (('min_span', 'max_span'), ('min_year', 'max_year')):
         if f.get(lo) and f.get(hi) and float(f[lo]) > float(f[hi]):
-            raise ValueError(f'{lo.replace("_", " ")} is more than {hi.replace("_", " ")}')
+            raise BadRequest(f'{lo.replace("_", " ")} is more than {hi.replace("_", " ")}')
     return ('WHERE ' + ' AND '.join(w)) if w else '', a
 
 
@@ -183,32 +191,47 @@ def group_dict(r):
     return d
 
 
-def search(db, f, limit=25, offset=0):
-    where, args = where_clause(f)
-    key = "CASE WHEN g.sn='' THEN 'doc:'||g.id ELSE g.sn END"
-    base = f'FROM groups g LEFT JOIN structures s ON s.sn=g.sn {where}'
-    total = db.execute(f'SELECT count(DISTINCT {key}) {base}', args).fetchone()[0]
+KEY = "CASE WHEN g.sn='' THEN 'doc:'||g.id ELSE g.sn END"   # one result per structure (or per unlinked plan set)
+
+
+def result_keys(db, f, where, args, limit, offset):
     order = ORDER.get(f.get('sort', 'relevance'), ORDER['relevance'])
-    keys = [r[0] for r in db.execute(f'SELECT {key} k {base} GROUP BY k ORDER BY {order} LIMIT ? OFFSET ?',
-                                     args + [limit, offset])]
-    items = []
+    return [r[0] for r in db.execute(f'SELECT {KEY} k FROM groups g LEFT JOIN structures s ON s.sn=g.sn {where} '
+                                     f'GROUP BY k ORDER BY {order} LIMIT ? OFFSET ?', args + [limit, offset])]
+
+
+def items_for(db, keys, where, args):
+    """The results for a page of keys, in that order, read with one query per kind of row (not several per structure)."""
+    out, docs, sns = [], [int(k[4:]) for k in keys if k.startswith('doc:')], [k for k in keys if not k.startswith('doc:')]
+    qs = lambda n: ','.join('?' * n)
+    by_doc, by_sn, st, n_all = {}, {}, {}, {}
+    if docs:
+        for r in db.execute(f'SELECT {GROUP_COLS} FROM groups g {GROUP_JOINS} WHERE g.id IN ({qs(len(docs))})', docs):
+            by_doc.setdefault(r['id'], []).append(group_dict(r))
+    if sns:
+        for r in db.execute(f'''SELECT {GROUP_COLS} FROM groups g LEFT JOIN structures s ON s.sn=g.sn {GROUP_JOINS}
+                                {where + (' AND' if where else 'WHERE')} g.sn IN ({qs(len(sns))})
+                                ORDER BY g.score DESC, g.letting DESC''', args + sns):
+            by_sn.setdefault(r['sn'], []).append(group_dict(r))
+        st = {r['sn']: dict(r) for r in db.execute(f'SELECT * FROM structures WHERE sn IN ({qs(len(sns))})', sns)}
+        n_all = dict(db.execute(f'SELECT sn, count(*) FROM groups WHERE sn IN ({qs(len(sns))}) GROUP BY sn', sns).fetchall())
     for k in keys:
         if k.startswith('doc:'):
-            gid = int(k[4:])
-            rows = db.execute(f'SELECT {GROUP_COLS} FROM groups g {GROUP_JOINS} WHERE g.id=?', (gid,)).fetchall()
-            items.append({'sn': '', 'structure': None, 'groups': [group_dict(r) for r in rows], 'other_groups': 0})
-            continue
-        st = db.execute('SELECT * FROM structures WHERE sn=?', (k,)).fetchone()
-        rows = db.execute(f'''SELECT {GROUP_COLS} FROM groups g LEFT JOIN structures s ON s.sn=g.sn {GROUP_JOINS}
-                              {where + (' AND' if where else 'WHERE')} g.sn=? ORDER BY g.score DESC, g.letting DESC''',
-                          args + [k]).fetchall()
-        n_all = db.execute('SELECT count(*) FROM groups WHERE sn=?', (k,)).fetchone()[0]
-        items.append({'sn': k, 'structure': dict(st) if st else None, 'groups': [group_dict(r) for r in rows],
-                      'other_groups': n_all - len(rows)})
-    return {'total': total, 'offset': offset, 'limit': limit, 'items': items}
+            out.append({'sn': '', 'structure': None, 'groups': by_doc.get(int(k[4:]), []), 'other_groups': 0})
+        else:
+            gs = by_sn.get(k, [])
+            out.append({'sn': k, 'structure': st.get(k), 'groups': gs, 'other_groups': n_all.get(k, 0) - len(gs)})
+    return out
+
+
+def search(db, f, limit=25, offset=0):
+    where, args = where_clause(f)
+    total = db.execute(f'SELECT count(DISTINCT {KEY}) FROM groups g LEFT JOIN structures s ON s.sn=g.sn {where}', args).fetchone()[0]
+    return {'total': total, 'offset': offset, 'limit': limit, 'items': items_for(db, result_keys(db, f, where, args, limit, offset), where, args)}
 
 
 EXPORT_MAX = 5000           # structures in one CSV download; a broader search is asked to narrow
+EXPORT_ROWS, EXPORT_BYTES = 50_000, 30_000_000   # rows (one per plan set) and size of one download
 EXPORT_SLOTS = threading.BoundedSemaphore(2)   # downloads built at the same time
 _CSV_FORMULA = re.compile(r'^[\s\x00-\x1f]*[=+\-@]')
 _CSV_NUMBER = re.compile(r'^\s*[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?\s*$', re.I)
@@ -244,6 +267,9 @@ def handler(db_path, pdf_root, public=False, proxy_token=None):
             if self.command != 'HEAD':
                 self.wfile.write(data)
 
+        def logged_path(self):
+            return urllib.parse.urlsplit(self.path).path[:200]
+
         def do_HEAD(self):
             # a HEAD of the export would build the whole file and throw it away: refuse it before any work
             if urllib.parse.urlsplit(self.path).path == '/export.csv':
@@ -260,31 +286,36 @@ def handler(db_path, pdf_root, public=False, proxy_token=None):
             except BrokenPipeError:
                 pass
             except (FileNotFoundError, LookupError) as e:
-                # details (paths, keys) stay in the local log on the public site
-                print(f'404 {self.path[:200]}: {e!r}', file=sys.stderr, flush=True)
+                # details (paths, keys) stay in the local log on the public site; the log has the path only, never the
+                # query string, so what a visitor searched for is not written down
+                print(f'404 {self.logged_path()}: {e!r}', file=sys.stderr, flush=True)
                 self.send({'error': 'Not found' if public else str(e)}, 404)
-            except (ValueError, OverflowError) as e:
-                self.send({'error': str(e) if isinstance(e, ValueError) and len(str(e)) < 120 else 'Bad request'}, 400)
+            except BadRequest as e:
+                self.send({'error': str(e)[:300]}, 400)
+            except (ValueError, OverflowError):
+                self.send({'error': 'Bad request'}, 400)
             except sqlite3.Error as e:
-                print(f'503 {self.path[:200]}: {e!r}', file=sys.stderr, flush=True)
+                print(f'503 {self.logged_path()}: {e!r}', file=sys.stderr, flush=True)
                 self.send({'error': 'The plan database is unavailable. Try again shortly.' if public
                            else f'Database unavailable ({e}). Has build_index.py run?'}, 503)
 
         def export(self, db, f):
-            """All results of a search as CSV, for searches of up to EXPORT_MAX structures."""
-            first = search(db, f, 1, 0)
-            if first['total'] > EXPORT_MAX:
-                raise ValueError(f"This search finds {first['total']:,} structures; downloads are limited to "
+            """All results of a search as CSV, for searches of up to EXPORT_MAX structures and EXPORT_ROWS rows."""
+            where, args = where_clause(f)
+            keys = result_keys(db, f, where, args, EXPORT_MAX + 1, 0)      # the whole list once; counted only when too long
+            if len(keys) > EXPORT_MAX:
+                total = db.execute(f'SELECT count(DISTINCT {KEY}) FROM groups g LEFT JOIN structures s ON s.sn=g.sn {where}',
+                                   args).fetchone()[0]
+                raise BadRequest(f"This search finds {total:,} structures; downloads are limited to "
                                  f"{EXPORT_MAX:,}. Narrow it by type, county, span or year.")
             out = io.StringIO()
             w = csv.writer(out)
             w.writerow(['SN', 'Type', 'Type source', 'Drawings', 'Contract', 'Letting', 'Structural sheets',
                         'Best sheet PDF', 'PDF page', 'County', 'Carried', 'Crossed', 'Built', 'Max span',
                         'Length', 'Inventory type'])
-            off = 0
-            while True:
-                res = search(db, f, 100, off)
-                for it in res['items']:
+            rows = 0
+            for i in range(0, len(keys), 100):
+                for it in items_for(db, keys[i:i + 100], where, args):
                     s = it['structure'] or {}
                     for g in it['groups']:
                         w.writerow([csv_cell(v) for v in [(f"{g['sn'][:3]}-{g['sn'][3:]}" if g['sn'] else ''),
@@ -293,9 +324,10 @@ def handler(db_path, pdf_root, public=False, proxy_token=None):
                                     (g['best_url'] or '').split('#')[0] if public else g['best_path'],
                                     g['best_page'], s.get('county'), s.get('carried'), s.get('crossed'),
                                     s.get('built'), s.get('max_span'), s.get('length'), s.get('inv_type')]])
-                off += 100
-                if off >= res['total']:
-                    break
+                        rows += 1
+                        if rows > EXPORT_ROWS or out.tell() > EXPORT_BYTES:
+                            raise BadRequest(f'This download would be over {EXPORT_ROWS:,} rows or {EXPORT_BYTES // 1_000_000} MB. '
+                                             'Narrow the search by type, county, span or year.')
             return self.send(out.getvalue().encode('utf-8-sig'), ctype='text/csv; charset=utf-8',
                              extra={'Content-Disposition': 'attachment; filename="opendot-plans.csv"'})
 

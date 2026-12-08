@@ -47,9 +47,9 @@ def grouped_search(conn, query, agency='all', page=1, page_size=10, year_from=''
         if agency in ('IDOT', 'ISTHA'):
             where += ' AND f.agency=?'
             params.append(agency)
+        # matches are grouped and paged without snippets; snippets are made afterwards for the pages of the bulletins shown
         rows = conn.execute('''SELECT f.doc_id, f.agency, f.bulletin_number,
-            f.file_name, f.relative_path, p.page,
-            snippet(pages_fts,1,'HITSTART','HITEND','...',24) AS snippet,
+            f.file_name, f.relative_path, p.page, p.page_id,
             bm25(pages_fts,0.0,1.0,2.0) AS score
             FROM pages_fts JOIN pages p ON p.page_id=pages_fts.page_id
             JOIN files f ON f.doc_id=p.doc_id WHERE ''' + where +
@@ -69,7 +69,7 @@ def grouped_search(conn, query, agency='all', page=1, page_size=10, year_from=''
                 'bulletin_number':h['bulletin_number'], 'year':year, 'number_key':num, 'files':{}, 'page_count':0})
             f = g['files'].setdefault(h['doc_id'], {'doc_id':h['doc_id'],
                 'file_name':h['file_name'], 'official_url':OFFICIAL_URLS.get(h['doc_id'], ''), 'pages':[]})
-            f['pages'].append({'page':h['page'], 'snippet':h['snippet']})
+            f['pages'].append({'page':h['page'], 'page_id':h['page_id'], 'snippet':''})
             g['page_count'] += 1
     result = list(groups.values())
     for g in result:
@@ -87,7 +87,18 @@ def grouped_search(conn, query, agency='all', page=1, page_size=10, year_from=''
                        key=lambda g:g['number_key'],reverse=sort.endswith('desc'))]+[g for g in result if g['number_key'] is None]
     page_count = max(1, (len(result)+page_size-1)//page_size)
     page = min(max(1,page), page_count)
-    return {'groups':result[(page-1)*page_size:page*page_size],
+    shown = result[(page-1)*page_size:page*page_size]
+    wanted = {p['page_id']: p for g in shown for f in g['files'] for p in f['pages']}
+    ids = list(wanted)
+    for i in range(0, len(ids), 500):
+        part = ids[i:i+500]
+        for pid, snip in conn.execute('''SELECT page_id, snippet(pages_fts,1,'HITSTART','HITEND','...',24)
+            FROM pages_fts WHERE pages_fts MATCH ? AND page_id IN (%s)''' % ','.join('?'*len(part)), [match]+part):
+            if pid in wanted: wanted[pid]['snippet'] = snip
+    for g in result:
+        for f in g['files']:
+            for p in f['pages']: p.pop('page_id', None)
+    return {'groups':shown,
         'total_bulletins':len(result),
         'idot_bulletins':sum(g['agency']=='IDOT' for g in result),
         'istha_bulletins':sum(g['agency']=='ISTHA' for g in result), 'total_files':sum(len(g['files']) for g in result),

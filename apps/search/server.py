@@ -11,10 +11,19 @@ INDEX=os.environ.get('OPENDOT_INDEX','opendot_pages_history_v1')
 META=['document_id','relative_pdf_path','pdf_name','contract','item_number','letting_date','document_type','source_url','page','chunk']
 HIGHLIGHT={'fields':{'content':{'fragment_size':240,'number_of_fragments':2}},'pre_tags':['\ue000'],'post_tags':['\ue001']}
 CACHE=OrderedDict(); LOCK=threading.Lock()
+# at most ES_SLOTS searches reach Elasticsearch at once from this process; a request that waits longer than ES_WAIT seconds
+# for a slot is told the site is busy (429) instead of queueing more work behind the others
+ES_SLOTS=threading.BoundedSemaphore(int(os.environ.get('OPENDOT_ES_SLOTS','4'))); ES_WAIT=10
+class Busy(Exception): pass
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 
 def es(body):
+    if not ES_SLOTS.acquire(timeout=ES_WAIT): raise Busy()
+    try: return es_call(body)
+    finally: ES_SLOTS.release()
+
+def es_call(body):
     cfg=Path(os.environ.get('OPENDOT_CREDENTIALS',str(Path.home()/'opendot-search/config/search-api-key.json')))
     key=json.loads(cfg.read_text())['encoded']
     ca=Path(os.environ.get('OPENDOT_CA',str(Path.home()/'opendot-search/elasticsearch/http-ca.crt')))
@@ -141,7 +150,10 @@ def search_body(p):
         if p[key]: filters.append({'term':{field:p[key]}})
     if p.get('county') or p.get('district'):
         filters.append({'terms':{'contract':located(p.get('county'),p.get('district'))}})
-    query={'simple_query_string':{'query':p['q'],'fields':['content'],'default_operator':'and'}} if p['q'] else {'match_all':{}}
+    # the query syntax is limited to what the page describes (words, quoted phrases, OR, - to leave out, parentheses):
+    # prefix*, fuzzy~ and proximity operators, which can expand to very many terms, are read as plain words
+    query={'simple_query_string':{'query':p['q'],'fields':['content'],'default_operator':'and',
+           'flags':'AND|OR|NOT|PHRASE|PRECEDENCE|WHITESPACE|ESCAPE'}} if p['q'] else {'match_all':{}}
     # Rank pages where the words appear together (e.g. IL 53) above pages that only contain them
     # somewhere. Scoring only: the set of matching pages is unchanged.
     words=' '.join(re.sub(r'["+|*()~\\-]',' ',p['q']).split())
@@ -374,6 +386,8 @@ def application(env,start):
             es({'size':0,'query':{'match_none':{}}});body=b'{"ok":true}'
         else:status='404 Not Found';body=b'{"error":"Not found"}'
     except ValueError as exc: status='400 Bad Request';body=json.dumps({'error':str(exc)}).encode()
+    except Busy:
+        status='429 Too Many Requests';body=b'{"error":"Search is busy right now. Please retry in a few seconds."}'
     except Exception as exc:
         print('Search backend error:',type(exc).__name__,file=sys.stderr)
         status='503 Service Unavailable';body=b'{"error":"Search is temporarily unavailable. Please retry."}'

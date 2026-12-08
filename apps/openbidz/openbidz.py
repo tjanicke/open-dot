@@ -45,6 +45,7 @@ sort_columns = [
 ]
 sort_orders = ["Ascending", "Descending"]
 
+PAY_MAX, CONTRACT_MAX = 100, 50  # characters of each search box that are searched (shown under the box when exceeded)
 search_pay_item = solara.reactive("")
 search_contract = solara.reactive("")
 selected_county = solara.reactive("All")
@@ -326,7 +327,7 @@ def filter_bid_data(frame, search_pay_item, search_contract, selected_county, se
 
     # Text filters are literal (never regular expressions) and bounded in length: "[" or "." mean themselves.
     if search_pay_item.strip():
-        query_text = search_pay_item.strip()[:100]
+        query_text = search_pay_item.strip()[:PAY_MAX]
         match_index = filtered_df.index.str.contains(query_text, case=False, na=False, regex=False)
         match_desc = pd.Series(True, index=filtered_df.index)
         for word in query_text.split():
@@ -336,7 +337,7 @@ def filter_bid_data(frame, search_pay_item, search_contract, selected_county, se
 
     if search_contract:
         filtered_df = filtered_df[filtered_df["Contract"].str.contains(
-            search_contract.strip()[:50], case=False, na=False, regex=False)]
+            search_contract.strip()[:CONTRACT_MAX], case=False, na=False, regex=False)]
 
     # ---- CORE DATA SORTING ENGINE ----
     is_ascending = chosen_sort_order == "Ascending"
@@ -591,8 +592,13 @@ def Page():
                 style="margin-bottom: 8px;",
             )
             with solara.Column(classes=["openbidz-controls"], gap="12px"):
+                # the search reads at most PAY_MAX / CONTRACT_MAX characters; say so under the box rather than drop the rest silently
                 solara.InputText("Pay Item # or Description", value=search_pay_item)
+                if len(search_pay_item.value.strip()) > PAY_MAX:
+                    solara.Text(f"Only the first {PAY_MAX} characters are searched.", style="font-size: 0.85em;")
                 solara.InputText("Contract Number", value=search_contract)
+                if len(search_contract.value.strip()) > CONTRACT_MAX:
+                    solara.Text(f"Only the first {CONTRACT_MAX} characters are searched.", style="font-size: 0.85em;")
 
             with solara.ColumnsResponsive(default=12, small=12, medium=[8, 4], gutters_dense=True):
                 solara.Markdown(

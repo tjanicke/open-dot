@@ -48,7 +48,8 @@ button.ghost { background: transparent; color: var(--accent); border: 1px solid 
 button.small { padding: 4px 10px; font-size: 12px; }
 button:disabled { opacity: .35; cursor: default; }
 
-.resultbar { display: flex; justify-content: space-between; align-items: baseline; }
+.resultbar { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.exportbox small { font-size: 12px; }
 .resultbar h2 { font-size: 16px; margin: 4px 0 10px; }
 a { color: var(--accent); }
 

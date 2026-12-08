@@ -180,7 +180,9 @@ async function load() {
     $('prev').disabled = off === 0;
     $('next').disabled = off + LIMIT >= d.total;
     $('pos').textContent = `${off + 1}–${Math.min(off + LIMIT, d.total)} of ${d.total.toLocaleString()}`;
-    ex.href = 'export.csv?' + snap; ex.removeAttribute('aria-disabled');
+    // the server builds a download of up to 5,000 structures (app.py EXPORT_MAX): past that the link stays off and says why
+    if (d.total > 5000) $('exportNote').textContent = 'downloads take up to 5,000 structures: narrow the search';
+    else { $('exportNote').textContent = 'up to 5,000 structures'; ex.href = 'export.csv?' + snap; ex.removeAttribute('aria-disabled'); }
   } catch (e) {
     if (mine !== seq) return;
     $('results').replaceChildren(el('div', e.message, 'empty error'));
